@@ -1,0 +1,21 @@
+# ===== macOS =====
+.DS_Store
+._*
+
+# ===== Editor =====
+.vscode/
+.idea/
+*.swp
+
+# ===== Project-local Claude Code =====
+CLAUDE.local.md
+
+# ===== Secrets =====
+.env
+.env.local
+*.local
+*.secret
+
+# ===== direnv =====
+.direnv/
+.envrc.local
