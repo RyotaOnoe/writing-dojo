@@ -19,3 +19,6 @@ CLAUDE.local.md
 # ===== direnv =====
 .direnv/
 .envrc.local
+
+# ===== writing-dojo JSON exports =====
+exports/
