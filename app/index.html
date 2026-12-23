@@ -1,0 +1,316 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- 外部通信をしないことをブラウザ側でも強制する -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>writing-dojo｜ロジカルライティング道場</title>
+<style>
+  :root { color-scheme: light dark; --bg:#f7f6f3; --panel:#fff; --text:#222; --sub:#666; --line:#ddd; --accent:#2f5d8a; --hit:#ffe08a; --err:#b3261e; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#17181a; --panel:#212326; --text:#e8e8e6; --sub:#a0a0a0; --line:#3a3c40; --accent:#8ab8e6; --hit:#6b5410; --err:#f2b8b5; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:15px/1.7 -apple-system, "Hiragino Sans", "Yu Gothic UI", Meiryo, sans-serif; }
+  header { display:flex; flex-wrap:wrap; gap:8px; align-items:center; justify-content:space-between; padding:12px 16px; border-bottom:1px solid var(--line); }
+  h1 { font-size:18px; margin:0; }
+  h2 { font-size:15px; margin:0 0 8px; }
+  main { display:grid; grid-template-columns:minmax(0,3fr) minmax(0,2fr); gap:16px; padding:16px; }
+  @media (max-width: 800px) { main { grid-template-columns:minmax(0,1fr); } }
+  section { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:14px; margin-bottom:16px; }
+  button, select, input, textarea { font:inherit; color:inherit; background:var(--panel); border:1px solid var(--line); border-radius:6px; padding:6px 10px; }
+  button { cursor:pointer; }
+  button:hover { border-color:var(--accent); }
+  .row { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+  .row > select, .row > input[type=text] { flex:1; min-width:0; }
+  #prompt { margin:10px 0 0; font-weight:600; }
+  textarea { width:100%; min-height:420px; resize:vertical; line-height:1.9; }
+  .meta { color:var(--sub); font-size:13px; }
+  .error { color:var(--err); }
+  ul { list-style:none; margin:0; padding:0; }
+  #results { max-height:520px; overflow:auto; }
+  #results li { border-top:1px solid var(--line); padding:8px 0; }
+  .lineno { font-weight:700; color:var(--accent); margin-right:8px; }
+  .excerpt { overflow-wrap:anywhere; }
+  mark { background:var(--hit); color:inherit; }
+  #ngList { display:flex; flex-wrap:wrap; gap:6px; margin-top:10px; }
+  #ngList li { border:1px solid var(--line); border-radius:999px; padding:0 4px 0 12px; overflow-wrap:anywhere; }
+  #ngList button { border:0; background:transparent; padding:2px 8px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>writing-dojo｜ロジカルライティング道場</h1>
+  <div class="row">
+    <button id="exportBtn" type="button">JSON 書き出し</button>
+    <button id="importBtn" type="button">JSON 読み込み</button>
+    <input id="importFile" type="file" accept=".json,application/json" hidden>
+    <span id="message" class="meta" role="status"></span>
+  </div>
+</header>
+<main>
+  <div>
+    <section>
+      <h2>お題</h2>
+      <div class="row">
+        <select id="topicSelect" aria-label="お題を選ぶ"></select>
+        <button id="randomBtn" type="button">ランダム</button>
+      </div>
+      <p id="prompt"></p>
+    </section>
+    <section>
+      <h2>執筆</h2>
+      <textarea id="editor" aria-label="本文" placeholder="結論から書き始めてください。入力のたびに自動保存します。"></textarea>
+      <div class="row meta"><span id="count"></span><span id="saveState"></span></div>
+    </section>
+  </div>
+  <div>
+    <section>
+      <h2>指摘 <span id="total" class="meta"></span></h2>
+      <p class="meta">指摘は機械的な一致です。直すかどうかは文脈で判断してください。行番号は改行で数えます。</p>
+      <ul id="results"></ul>
+    </section>
+    <section>
+      <h2>NG 表現</h2>
+      <form id="ngForm" class="row">
+        <input id="ngInput" type="text" aria-label="追加する NG 表現" placeholder="例：させていただきます">
+        <button type="submit">追加</button>
+      </form>
+      <ul id="ngList"></ul>
+    </section>
+  </div>
+</main>
+<script>
+'use strict';
+
+const TOPICS = [
+  { id: 'free',     title: '自由題',           prompt: '自分で決めたテーマについて、結論と根拠を書いてください。' },
+  { id: 'remote',   title: '在宅勤務と出社',   prompt: '在宅勤務と出社のどちらを基本にすべきか。立場を一つ選び、根拠を2つ以上挙げてください。' },
+  { id: 'meeting',  title: '会議を減らす',     prompt: '定例会議を1つやめるなら、何を基準に選びますか。基準とその理由を説明してください。' },
+  { id: 'tool',     title: '道具の紹介',       prompt: '日常で使っている道具を1つ、使ったことのない人に勧めてください。どんな人に向かないかも書いてください。' },
+  { id: 'failure',  title: '失敗の報告',       prompt: '最近の小さな失敗を、事実・原因・再発防止策の順に報告してください。事実と推測を分けて書くこと。' },
+  { id: 'explain',  title: '専門用語の説明',   prompt: '得意分野の用語を1つ、その分野を知らない人に400字以内で説明してください。' },
+  { id: 'habit',    title: '朝型と夜型',       prompt: '学習には朝と夜のどちらが向くか。条件を明示して結論を述べてください。' },
+  { id: 'ai',       title: 'AI と文章',        prompt: '文章を AI に書かせてよい場面と、自分で書くべき場面の境界はどこにあるでしょうか。' },
+  { id: 'paper',    title: '紙と電子',         prompt: '紙の本と電子書籍を使い分ける基準を提案してください。' },
+  { id: 'decision', title: '決断の説明',       prompt: '最近の決断を1つ取り上げ、選ばなかった案とその理由を含めて説明してください。' },
+];
+
+// /japanese-tech-writing の規範のうち、正規表現で拾えるものだけを収める
+const RULES = [
+  { name: '予告の前置き', re: /重要なのは|本章では|本稿では|ここでは[^。]{0,20}見てい(?:く|きます)/g, hint: '予告せず、主張をそのまま書きます。' },
+  { name: '空虚な総括', re: /まとめると|要するに|に他ならない|にほかならない/g, hint: '直前の言い換えだけなら削ります。' },
+  { name: '姿勢の宣言', re: /正面から/g, hint: '姿勢ではなく中身を書きます。' },
+  { name: '空虚な形容', re: /不可欠|核心的|鍵とな[るり]|根本的な|多角的|包括的|総合的/g, hint: '強調せず、何がどうなのかを説明します。' },
+  { name: '空虚な動詞', re: /掘り下げ|深掘り|言語化|言及|に触れ(?:る|た|て|ます|ました)/g, hint: '何をどう書くのか、中身を示します。' },
+  { name: '接続の型', re: /において|という側面から|の観点から/g, hint: '新しい情報がなければ言い換えるか削ります。' },
+  { name: '追加の接続詞', re: /(?<=^\s*|。)(?:さらに|また(?=、)|加えて)/g, hint: '連打していれば、一文にまとめるか関係を示す接続にします。' },
+  { name: '弱い緩和', re: /と(?:言|い)えるだろう|と(?:言|い)えるでしょう|かもしれ(?:ない|ません)|と思われ(?:る|ます)/g, hint: '根拠なく弱めているなら言い切ります。不確実なら残します。' },
+  { name: '中身のない強調', re: /非常に|極めて|きわめて|大いに/g, hint: '削るか、程度を具体的に示します。' },
+  { name: '過度な断定', re: /必ず(?!しも)|絶対に?/g, hint: '成り立つ条件を添えます。' },
+  { name: '翻訳調・俗語', re: /が語るの|筋がい[いく]|刺さ[るりっ]|に住んでい|問いは開かれ/g, hint: '人か処理を主語にして、平易な動詞で言い直します。' },
+  { name: 'イ形容詞＋です', re: /(?:しい|ない|たい|やすい|にくい|づらい|多い|高い|低い|良い|よい|いい|悪い|早い|速い|長い|短い|大きい|小さい|強い|弱い|近い|遠い|広い|狭い|重い|軽い)です/g, hint: '前後とつなぐか、「〜でしょう」などで受ける形に書き直します。' },
+  { name: '二人称', re: /あなた/g, hint: '論証の中では役割名（読者、開発者など）で書きます。' },
+  { name: '前方参照', re: /後の章で|後述|次節で/g, hint: '論証の途中なら段落末に移します。回収することも確認します。' },
+];
+
+const KEY = 'writing-dojo:v1';
+const $ = (id) => document.getElementById(id);
+
+function emptyState() {
+  return { app: 'writing-dojo', version: 1, currentTopicId: TOPICS[0].id, drafts: {}, ngWords: [] };
+}
+
+// 壊れたデータや別アプリの JSON で保存内容を上書きしないための検査
+function normalize(data) {
+  const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+  if (!isObject(data) || data.app !== 'writing-dojo' || data.version !== 1
+      || !isObject(data.drafts) || !Array.isArray(data.ngWords)
+      || !Object.values(data.drafts).every((d) => isObject(d) && typeof d.text === 'string')
+      || !data.ngWords.every((w) => typeof w === 'string')) {
+    throw new Error('writing-dojo の書き出しファイルではありません');
+  }
+  return {
+    app: 'writing-dojo',
+    version: 1,
+    currentTopicId: TOPICS.some((t) => t.id === data.currentTopicId) ? data.currentTopicId : TOPICS[0].id,
+    drafts: data.drafts,
+    ngWords: [...new Set(data.ngWords.map((w) => w.trim()).filter(Boolean))],
+  };
+}
+
+function showMessage(text, isError) {
+  $('message').textContent = text;
+  $('message').className = isError ? 'error' : 'meta';
+}
+
+function load() {
+  let raw = null;
+  try {
+    raw = localStorage.getItem(KEY);
+    return raw === null ? emptyState() : normalize(JSON.parse(raw));
+  } catch (e) {
+    // 次の自動保存で消えないように、読めなかった中身は別キーに残す
+    if (raw !== null) {
+      try { localStorage.setItem(KEY + ':broken:' + Date.now(), raw); } catch (_) {}
+    }
+    showMessage('保存データを読み込めませんでした：' + e.message, true);
+    return emptyState();
+  }
+}
+
+let state = load();
+
+function save() {
+  try {
+    localStorage.setItem(KEY, JSON.stringify(state));
+    $('saveState').textContent = '保存済み ' + new Date().toLocaleTimeString('ja-JP');
+    $('saveState').className = '';
+  } catch (e) {
+    $('saveState').textContent = '保存に失敗しました。JSON 書き出しで退避してください。';
+    $('saveState').className = 'error';
+  }
+}
+
+const escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+function check(text) {
+  const rules = RULES.concat(state.ngWords.map((word) => ({
+    name: 'NG 表現', re: new RegExp(escapeRegExp(word), 'gi'), hint: '登録した NG 表現「' + word + '」です。',
+  })));
+  return text.split('\n').flatMap((line, i) =>
+    rules.flatMap((rule) => [...line.matchAll(rule.re)].map((m) => (
+      { line: i + 1, start: m.index, end: m.index + m[0].length, source: line, rule }
+    ))).sort((a, b) => a.start - b.start));
+}
+
+function el(tag, text, className) {
+  const node = document.createElement(tag);
+  if (text !== undefined) node.textContent = text;
+  if (className) node.className = className;
+  return node;
+}
+
+function renderResults() {
+  const text = $('editor').value;
+  const hits = check(text);
+  $('count').textContent = [...text.replace(/\n/g, '')].length + ' 字';
+  $('total').textContent = hits.length + ' 件';
+  $('results').replaceChildren(...hits.map((h) => {
+    const excerpt = el('div', undefined, 'excerpt');
+    const from = Math.max(0, h.start - 15);
+    excerpt.append(
+      (from > 0 ? '…' : '') + h.source.slice(from, h.start),
+      el('mark', h.source.slice(h.start, h.end)),
+      h.source.slice(h.end, h.end + 15) + (h.source.length > h.end + 15 ? '…' : ''));
+    const li = el('li');
+    li.append(el('span', h.line + '行目', 'lineno'), el('strong', h.rule.name), excerpt, el('div', h.rule.hint, 'meta'));
+    return li;
+  }));
+  if (!hits.length) $('results').append(el('li', text.trim() ? '指摘はありません。' : '本文を入力すると指摘が表示されます。', 'meta'));
+}
+
+function renderNg() {
+  $('ngList').replaceChildren(...state.ngWords.map((word) => {
+    const button = el('button', '×');
+    button.type = 'button';
+    button.setAttribute('aria-label', word + ' を削除');
+    button.addEventListener('click', () => {
+      state.ngWords = state.ngWords.filter((w) => w !== word);
+      save(); renderNg(); renderResults();
+    });
+    const li = el('li', word);
+    li.append(button);
+    return li;
+  }));
+}
+
+function renderTopic() {
+  const topic = TOPICS.find((t) => t.id === state.currentTopicId);
+  $('topicSelect').value = topic.id;
+  $('prompt').textContent = topic.prompt;
+  $('editor').value = state.drafts[topic.id]?.text ?? '';
+  renderResults();
+}
+
+function selectTopic(id) {
+  state.currentTopicId = id;
+  save(); renderTopic();
+}
+
+async function exportJson() {
+  const json = JSON.stringify(state, null, 2);
+  const d = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  const name = `writing-dojo-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}.json`;
+  try {
+    // 対応ブラウザでは保存先（exports/）を選べる。非対応なら通常のダウンロードになる
+    if (window.showSaveFilePicker) {
+      const handle = await window.showSaveFilePicker({
+        suggestedName: name, types: [{ description: 'JSON', accept: { 'application/json': ['.json'] } }],
+      });
+      const writable = await handle.createWritable();
+      await writable.write(json);
+      await writable.close();
+    } else {
+      const a = el('a');
+      a.href = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
+      a.download = name;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    }
+    showMessage('書き出しました');
+  } catch (e) {
+    if (e.name !== 'AbortError') showMessage('書き出しに失敗しました：' + e.message, true);
+  }
+}
+
+async function importJson(file) {
+  try {
+    const next = normalize(JSON.parse(await file.text()));
+    if (!confirm('現在の下書きと NG 表現を、読み込むファイルの内容に置き換えます。よろしいですか？')) return;
+    state = next;
+    save(); renderNg(); renderTopic();
+    showMessage('読み込みました');
+  } catch (e) {
+    showMessage('読み込みに失敗しました：' + e.message, true);
+  }
+}
+
+$('topicSelect').append(...TOPICS.map((t) => {
+  const option = el('option', t.title);
+  option.value = t.id;
+  return option;
+}));
+$('topicSelect').addEventListener('change', (e) => selectTopic(e.target.value));
+$('randomBtn').addEventListener('click', () => {
+  const others = TOPICS.filter((t) => t.id !== state.currentTopicId && t.id !== 'free');
+  selectTopic(others[Math.floor(Math.random() * others.length)].id);
+});
+$('editor').addEventListener('input', () => {
+  state.drafts[state.currentTopicId] = { text: $('editor').value, updatedAt: new Date().toISOString() };
+  save(); renderResults();
+});
+$('ngForm').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const word = $('ngInput').value.trim();
+  if (word && !state.ngWords.includes(word)) {
+    state.ngWords.push(word);
+    save(); renderNg(); renderResults();
+  }
+  $('ngInput').value = '';
+});
+$('exportBtn').addEventListener('click', exportJson);
+$('importBtn').addEventListener('click', () => $('importFile').click());
+$('importFile').addEventListener('change', (e) => {
+  const file = e.target.files[0];
+  e.target.value = ''; // 同じファイルを続けて選んでも change が起きるようにする
+  if (file) importJson(file);
+});
+
+renderNg();
+renderTopic();
+</script>
+</body>
+</html>
