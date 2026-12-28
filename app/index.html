@@ -49,6 +49,9 @@
   .memo textarea { min-height:0; max-height:9em; field-sizing:content; line-height:1.6; }
   #roleSequence { white-space:nowrap; overflow-x:auto; margin:0; font-weight:600; }
   #summary { overflow-wrap:anywhere; }
+  #frameExample { margin-top:8px; }
+  #frameExample dt { font-weight:600; }
+  #frameExample dd { margin:0 0 6px; overflow-wrap:anywhere; }
 </style>
 </head>
 <body>
@@ -82,6 +85,16 @@
           <label for="memo-background">背景</label><textarea id="memo-background" rows="1"></textarea>
         </div>
       </details>
+    </section>
+    <section>
+      <h2>型</h2>
+      <div class="row"><select id="frameSelect" aria-label="型を選ぶ"></select></div>
+      <div id="frameBody" hidden>
+        <p id="frameDesc"></p>
+        <details id="frameExample"><summary>例</summary><dl id="frameExampleList"></dl></details>
+        <div id="frameFields" class="memo"></div>
+        <p id="frameCheck" class="meta"></p>
+      </div>
     </section>
     <section>
       <h2>執筆</h2>
@@ -132,6 +145,60 @@ const TOPICS = [
   { id: 'ai',       title: 'AI と文章',        prompt: '文章を AI に書かせてよい場面と、自分で書くべき場面の境界はどこにあるでしょうか。' },
   { id: 'paper',    title: '紙と電子',         prompt: '紙の本と電子書籍を使い分ける基準を提案してください。' },
   { id: 'decision', title: '決断の説明',       prompt: '最近の決断を1つ取り上げ、選ばなかった案とその理由を含めて説明してください。' },
+  { id: 'record',   title: '記録から言えること', prompt: '数えたり記録したりできる身近な事実（睡眠時間、歩数、支出など）を1つ取り上げ、そこから何が言えるか、なぜそう言えるかを書いてください。型は「So What?／Why So?」が向いています。' },
+  { id: 'holiday',  title: '休日の予定',       prompt: '休日の予定を決めた場面を1つ取り上げ、見聞きした事実、その解釈、出した結論を分けて書いてください。型は「空・雨・傘」が向いています。' },
+  { id: 'moving',   title: '住まい選び',       prompt: '住まいを選ぶとき、何を最も優先すべきでしょうか。結論を先に述べ、根拠を事実とともに示してください。型は「ピラミッドストラクチャー」が向いています。' },
+  { id: 'routine',  title: '勧めたい習慣',     prompt: '人に勧めたい習慣を1つ選び、理由と具体例を挙げて、最後に相手にしてほしい行動を書いてください。型は「PREP」が向いています。' },
+];
+
+// 型を足すときはここに1要素を追加する（欄のキーは保存データに残るので、後から変えない）
+const FRAMES = [
+  {
+    id: 'sowhat', name: 'So What?／Why So?',
+    description: '事実から「つまり何か」を引き出し、「なぜそう言えるか」で事実まで戻れるかを確かめます。',
+    fields: [
+      { key: 'fact', label: '事実', example: '先週の平日5日のうち、朝食を抜いた4日はどれも午前中に菓子を買った。朝食を食べた1日は買わなかった。' },
+      { key: 'sowhat', label: 'つまり何か', example: '朝食を食べると、間食代を減らせる可能性がある。' },
+      { key: 'whyso', label: 'なぜそう言えるか', example: '菓子を買ったのは朝食を抜いた日だけだから。ただし記録は5日分なので、「可能性」にとどめる。' },
+    ],
+    check: '「つまり」は事実の言い換えで終わっていないか。事実だけでそこまで言えるか',
+  },
+  {
+    id: 'sky', name: '空・雨・傘',
+    description: '空を見て（事実）、雨が降りそうだと読み（解釈）、傘を持つ（結論）の順に分けて考えます。',
+    fields: [
+      { key: 'sky', label: '空（事実）', example: '朝の空は厚い雲に覆われている。天気予報では午後の降水確率が70%だ。' },
+      { key: 'rain', label: '雨（解釈）', example: '午後の外出中に雨が降る可能性が高い。' },
+      { key: 'umbrella', label: '傘（結論）', example: '折りたたみ傘を持って出かける。' },
+    ],
+    check: '事実に解釈が混ざっていないか。結論は解釈から出ているか',
+  },
+  {
+    id: 'pyramid', name: 'ピラミッドストラクチャー',
+    description: '答える問いを決め、結論を頂点に置いて、根拠とそれぞれの事実で下から支えます。',
+    fields: [
+      { key: 'question', label: '答える問い', example: '毎日歩く時間を増やすには、どうすればよいか。' },
+      { key: 'conclusion', label: '結論', example: '帰りは一駅手前で降りて歩くのがよい。' },
+      { key: 'reason1', label: '根拠1', example: '追加でかかる時間が短い。' },
+      { key: 'fact1', label: '根拠1の事実', example: '一駅分を歩くと、電車に乗り続けるより12分長くかかるだけだった。' },
+      { key: 'reason2', label: '根拠2', example: '追加のお金がかからない。' },
+      { key: 'fact2', label: '根拠2の事実', example: '定期券の区間内なので、途中で降りても運賃は増えない。' },
+      { key: 'reason3', label: '根拠3', example: '運動の予定を別に作らなくてよい。' },
+      { key: 'fact3', label: '根拠3の事実', example: '帰宅は毎日あるので、曜日を決めなくても歩く機会ができる。' },
+    ],
+    check: '根拠は問いに答えているか。根拠に漏れや重複はないか',
+  },
+  {
+    id: 'prep', name: 'PREP',
+    description: '結論、理由、具体例の順に述べ、最後に結論をもう一度、相手の行動として示します。',
+    fields: [
+      { key: 'point', label: '結論', example: '寝る前に翌日の持ち物をそろえるとよい。' },
+      { key: 'reason', label: '理由', example: '朝の探し物が減り、出発が遅れにくくなるからだ。' },
+      { key: 'example', label: '具体例', example: '以前は朝に鍵を探して電車を逃すことがあった。前夜にかばんへ入れるようにした2週間は、一度も逃していない。' },
+      { key: 'action', label: '結論（行動）', example: '今夜は寝る前に、翌日の持ち物をかばんに入れてみてほしい。' },
+    ],
+    check: '具体例は理由を裏付けているか。最初と最後の結論は一致しているか',
+  },
 ];
 
 // /japanese-tech-writing の規範のうち、正規表現で拾えるものだけを収める
@@ -191,6 +258,7 @@ function normalizeDraft(draft) {
   if (draft.memo !== undefined) {
     next.memo = Object.fromEntries(MEMO_KEYS.map((k) => [k, typeof draft.memo?.[k] === 'string' ? draft.memo[k] : '']));
   }
+  if (draft.frame !== undefined) next.frame = normalizeFrame(draft.frame);
   if (draft.summaryOk !== undefined) {
     next.summaryOk = draft.summaryOk === true && splitParagraphs(draft.text).length > 0;
   }
@@ -204,6 +272,16 @@ function normalizeDraft(draft) {
   }));
   next.outline = syncOutline(draft.text, draft.text, valid);
   return next;
+}
+
+// 定義にある型と欄の文字列だけを残す
+function normalizeFrame(frame) {
+  const fields = FRAMES.flatMap((def) => {
+    const source = frame?.fields?.[def.id];
+    const values = def.fields.filter((f) => typeof source?.[f.key] === 'string').map((f) => [f.key, source[f.key]]);
+    return values.length ? [[def.id, Object.fromEntries(values)]] : [];
+  });
+  return { id: FRAMES.some((def) => def.id === frame?.id) ? frame.id : '', fields: Object.fromEntries(fields) };
 }
 
 function showMessage(text, isError) {
@@ -417,6 +495,33 @@ function renderMemo() {
   renderMemoStatus();
 }
 
+function renderFrame() {
+  const frame = state.drafts[state.currentTopicId]?.frame;
+  const def = FRAMES.find((f) => f.id === frame?.id);
+  $('frameSelect').value = def?.id ?? '';
+  $('frameBody').hidden = !def;
+  $('frameExample').open = false;
+  if (!def) return;
+  $('frameDesc').textContent = def.description;
+  $('frameExampleList').replaceChildren(...def.fields.flatMap((f) => [el('dt', f.label), el('dd', f.example)]));
+  $('frameFields').replaceChildren(...def.fields.flatMap((f) => {
+    const input = el('textarea');
+    input.id = 'frame-' + f.key;
+    input.rows = 1;
+    input.value = frame.fields[def.id]?.[f.key] ?? '';
+    input.addEventListener('input', () => {
+      const draft = state.drafts[state.currentTopicId];
+      draft.frame.fields[def.id] = { ...draft.frame.fields[def.id], [f.key]: input.value };
+      draft.updatedAt = new Date().toISOString();
+      save();
+    });
+    const label = el('label', f.label);
+    label.htmlFor = input.id;
+    return [label, input];
+  }));
+  $('frameCheck').textContent = '確かめる問い：' + def.check;
+}
+
 function renderNg() {
   $('ngList').replaceChildren(...state.ngWords.map((word) => {
     const button = el('button', '×');
@@ -438,6 +543,7 @@ function renderTopic() {
   $('prompt').textContent = topic.prompt;
   $('editor').value = state.drafts[topic.id]?.text ?? '';
   renderMemo();
+  renderFrame();
   renderResults();
   renderOutline();
 }
@@ -491,6 +597,18 @@ $('topicSelect').append(...TOPICS.map((t) => {
   option.value = t.id;
   return option;
 }));
+$('frameSelect').append(...[{ id: '', name: '使わない' }, ...FRAMES].map((f) => {
+  const option = el('option', f.name);
+  option.value = f.id;
+  return option;
+}));
+$('frameSelect').addEventListener('change', (e) => {
+  const draft = state.drafts[state.currentTopicId] ??= { text: '' };
+  // 記入内容は型ごとに持ち、切り替えても消さない
+  draft.frame = { fields: {}, ...draft.frame, id: e.target.value };
+  draft.updatedAt = new Date().toISOString();
+  save(); renderFrame();
+});
 $('topicSelect').addEventListener('change', (e) => selectTopic(e.target.value));
 $('randomBtn').addEventListener('click', () => {
   const others = TOPICS.filter((t) => t.id !== state.currentTopicId && t.id !== 'free');
