@@ -129,6 +129,8 @@ const ROLES = ['主張', '根拠', '具体例', '反論・限定', 'つなぎ'];
 const MAX_DETACHED = 20;
 const MIN_DETACHED_LENGTH = 10;
 
+const splitParagraphs = (text) => text.split(/\n(?:[^\S\n]*\n)+/).map((p) => p.trim()).filter(Boolean);
+
 const KEY = 'writing-dojo:v1';
 const $ = (id) => document.getElementById(id);
 
@@ -158,15 +160,13 @@ function normalize(data) {
 function normalizeDraft(draft) {
   if (draft.outline === undefined) return draft;
   const entries = Array.isArray(draft.outline) ? draft.outline : [];
-  return {
-    ...draft,
-    outline: entries.filter((e) => e && typeof e.text === 'string').map((e) => ({
-      text: e.text,
-      role: ROLES.includes(e.role) ? e.role : '',
-      conclusion: e.conclusion === true,
-      support: e.support === true,
-    })),
-  };
+  const valid = entries.filter((e) => e && typeof e.text === 'string').map((e) => ({
+    text: e.text,
+    role: ROLES.includes(e.role) ? e.role : '',
+    conclusion: e.conclusion === true,
+    support: e.support === true,
+  }));
+  return { ...draft, outline: syncOutline(draft.text, draft.text, valid) };
 }
 
 function showMessage(text, isError) {
@@ -178,7 +178,14 @@ function load() {
   let raw = null;
   try {
     raw = localStorage.getItem(KEY);
-    return raw === null ? emptyState() : normalize(JSON.parse(raw));
+    if (raw === null) return emptyState();
+    const data = normalize(JSON.parse(raw));
+    // 以前の版が残した非表示のチェックを、編集を待たずに保存データからも消す
+    const cleaned = JSON.stringify(data);
+    if (cleaned !== raw) {
+      try { localStorage.setItem(KEY, cleaned); } catch (_) {} // 失敗しても読み込みは続ける
+    }
+    return data;
   } catch (e) {
     // 次の自動保存で消えないように、読めなかった中身は別キーに残す
     if (raw !== null) {
@@ -240,7 +247,6 @@ function renderResults() {
   if (!hits.length) $('results').append(el('li', text.trim() ? '指摘はありません。' : '本文を入力すると指摘が表示されます。', 'meta'));
 }
 
-const splitParagraphs = (text) => text.split(/\n(?:[^\S\n]*\n)+/).map((p) => p.trim()).filter(Boolean);
 const countChars = (text) => [...text.replace(/\n/g, '')].length;
 const firstSentence = (p) => p.match(/^[^\n]*?(?:[。！？!?]+[」』）)]*|(?=\n)|$)/)[0];
 
@@ -282,10 +288,15 @@ function syncOutline(prevText, nextText, entries) {
   const left = gone();
   if (rest.length === left.length) rest.forEach((i, n) => assign(i, left[n]));
 
-  const rows = paragraphs.map((text, i) => ({ role: '', conclusion: false, support: false, ...entries[match[i]], text }));
+  // チェックは画面に出る条件（結論は冒頭の段落、根拠は主張の段落）を満たすときだけ残す
+  const rows = paragraphs.map((text, i) => {
+    const row = { role: '', conclusion: false, support: false, ...entries[match[i]], text };
+    return { ...row, conclusion: i === 0 && row.conclusion, support: row.role === '主張' && row.support };
+  });
   const detached = entries
-    .filter((e, j) => !used.has(j) && e.text.length >= MIN_DETACHED_LENGTH && (e.role || e.conclusion || e.support))
-    .slice(0, MAX_DETACHED);
+    .filter((e, j) => !used.has(j) && e.text.length >= MIN_DETACHED_LENGTH && e.role)
+    .slice(0, MAX_DETACHED)
+    .map((e) => ({ ...e, conclusion: false, support: false }));
   return rows.concat(detached);
 }
 
@@ -299,7 +310,7 @@ function renderOutline() {
 
   const update = (id, row, patch) => {
     Object.assign(row, patch);
-    draft.outline = entries;
+    draft.outline = syncOutline(text, text, entries);
     draft.updatedAt = new Date().toISOString();
     save(); renderOutline();
     $(id)?.focus(); // 作り直しでキーボード操作の位置が失われないようにする
