@@ -40,4 +40,4 @@ open app/index.html
 - JSONの書き出し先は `exports/`（Gitで追跡しない。`.gitignore` に追加する）。Vault（Officer）には書かない
 - 要件定義書は `docs/requirements.md` に置く（Vaultの `01_PROJECT/` には作らない）
 - 優先順位: writing-dojo → infra-lab
-- 後回し: 逆アウトライン、diff、お手本ライブラリ、悪癖ランキング
+- 後回し: diff、お手本ライブラリ、悪癖ランキング

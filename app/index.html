@@ -37,6 +37,10 @@
   #ngList { display:flex; flex-wrap:wrap; gap:6px; margin-top:10px; }
   #ngList li { border:1px solid var(--line); border-radius:999px; padding:0 4px 0 12px; overflow-wrap:anywhere; }
   #ngList button { border:0; background:transparent; padding:2px 8px; }
+  #outline li { border-top:1px solid var(--line); border-left:4px solid transparent; padding:8px; }
+  #outline li.unset { border-left-color:var(--err); background:color-mix(in srgb, var(--err) 8%, transparent); }
+  #outline .row > select { flex:none; }
+  #outline label { display:inline-flex; gap:4px; align-items:center; }
 </style>
 </head>
 <body>
@@ -63,6 +67,11 @@
       <h2>執筆</h2>
       <textarea id="editor" aria-label="本文" placeholder="結論から書き始めてください。入力のたびに自動保存します。"></textarea>
       <div class="row meta"><span id="count"></span><span id="saveState"></span></div>
+    </section>
+    <section>
+      <h2>逆アウトライン <span id="outlineTotal" class="meta"></span></h2>
+      <p class="meta">空行で段落を分けます。各段落の役割を選び、チェックは自分で読み直して付けてください（自動判定はしません）。</p>
+      <ul id="outline"></ul>
     </section>
   </div>
   <div>
@@ -115,6 +124,13 @@ const RULES = [
   { name: '前方参照', re: /後の章で|後述|次節で/g, hint: '論証の途中なら段落末に移します。回収することも確認します。' },
 ];
 
+const ROLES = ['主張', '根拠', '具体例', '反論・限定', 'つなぎ'];
+// 切り取った段落を貼り直したときに役割を戻せるよう、本文から消えた分も残す上限
+const MAX_DETACHED = 20;
+const MIN_DETACHED_LENGTH = 10;
+
+const splitParagraphs = (text) => text.split(/\n(?:[^\S\n]*\n)+/).map((p) => p.trim()).filter(Boolean);
+
 const KEY = 'writing-dojo:v1';
 const $ = (id) => document.getElementById(id);
 
@@ -135,9 +151,22 @@ function normalize(data) {
     app: 'writing-dojo',
     version: 1,
     currentTopicId: TOPICS.some((t) => t.id === data.currentTopicId) ? data.currentTopicId : TOPICS[0].id,
-    drafts: data.drafts,
+    drafts: Object.fromEntries(Object.entries(data.drafts).map(([id, d]) => [id, normalizeDraft(d)])),
     ngWords: [...new Set(data.ngWords.map((w) => w.trim()).filter(Boolean))],
   };
+}
+
+// outline を持たない旧形式はそのまま通し、壊れた項目だけを捨てる（本文まで読めなくしないため）
+function normalizeDraft(draft) {
+  if (draft.outline === undefined) return draft;
+  const entries = Array.isArray(draft.outline) ? draft.outline : [];
+  const valid = entries.filter((e) => e && typeof e.text === 'string').map((e) => ({
+    text: e.text,
+    role: ROLES.includes(e.role) ? e.role : '',
+    conclusion: e.conclusion === true,
+    support: e.support === true,
+  }));
+  return { ...draft, outline: syncOutline(draft.text, draft.text, valid) };
 }
 
 function showMessage(text, isError) {
@@ -149,7 +178,14 @@ function load() {
   let raw = null;
   try {
     raw = localStorage.getItem(KEY);
-    return raw === null ? emptyState() : normalize(JSON.parse(raw));
+    if (raw === null) return emptyState();
+    const data = normalize(JSON.parse(raw));
+    // 以前の版が残した非表示のチェックを、編集を待たずに保存データからも消す
+    const cleaned = JSON.stringify(data);
+    if (cleaned !== raw) {
+      try { localStorage.setItem(KEY, cleaned); } catch (_) {} // 失敗しても読み込みは続ける
+    }
+    return data;
   } catch (e) {
     // 次の自動保存で消えないように、読めなかった中身は別キーに残す
     if (raw !== null) {
@@ -195,7 +231,7 @@ function el(tag, text, className) {
 function renderResults() {
   const text = $('editor').value;
   const hits = check(text);
-  $('count').textContent = [...text.replace(/\n/g, '')].length + ' 字';
+  $('count').textContent = countChars(text) + ' 字';
   $('total').textContent = hits.length + ' 件';
   $('results').replaceChildren(...hits.map((h) => {
     const excerpt = el('div', undefined, 'excerpt');
@@ -209,6 +245,112 @@ function renderResults() {
     return li;
   }));
   if (!hits.length) $('results').append(el('li', text.trim() ? '指摘はありません。' : '本文を入力すると指摘が表示されます。', 'meta'));
+}
+
+const countChars = (text) => [...text.replace(/\n/g, '')].length;
+const firstSentence = (p) => p.match(/^[^\n]*?(?:[。！？!?]+[」』）)]*|(?=\n)|$)/)[0];
+
+// 編集前後の段落がどれだけ似ているか（先頭と末尾の一致した長さ）
+function similarity(a, b) {
+  const max = Math.min(a.length, b.length);
+  let head = 0;
+  let tail = 0;
+  while (head < max && a[head] === b[head]) head++;
+  while (tail < max - head && a[a.length - 1 - tail] === b[b.length - 1 - tail]) tail++;
+  return head + tail;
+}
+
+// 役割とチェックは段落番号ではなく本文に結び付ける（挿入や並べ替えでずれないように）。
+// 戻り値の先頭は next の段落順、残りは本文から消えた段落の記録
+function syncOutline(prevText, nextText, entries) {
+  const presentCount = Math.min(splitParagraphs(prevText).length, entries.length);
+  const paragraphs = splitParagraphs(nextText);
+  const used = new Set();
+  const match = paragraphs.map((p) => {
+    const j = entries.findIndex((e, k) => !used.has(k) && e.text === p);
+    if (j >= 0) used.add(j);
+    return j;
+  });
+  // 一致しなかった段落は編集されたものとみなし、似ている順に引き継ぐ
+  const edited = () => paragraphs.map((_, i) => i).filter((i) => match[i] < 0);
+  const gone = () => [...Array(presentCount).keys()].filter((j) => !used.has(j));
+  const assign = (i, j) => {
+    if (match[i] >= 0 || used.has(j)) return;
+    match[i] = j;
+    used.add(j);
+  };
+  edited()
+    .flatMap((i) => gone().map((j) => ({ i, j, score: similarity(entries[j].text, paragraphs[i]) })))
+    .filter((c) => c.score > 0)
+    .sort((a, b) => b.score - a.score)
+    .forEach((c) => assign(c.i, c.j));
+  const rest = edited();
+  const left = gone();
+  if (rest.length === left.length) rest.forEach((i, n) => assign(i, left[n]));
+
+  // チェックは画面に出る条件（結論は冒頭の段落、根拠は主張の段落）を満たすときだけ残す
+  const rows = paragraphs.map((text, i) => {
+    const row = { role: '', conclusion: false, support: false, ...entries[match[i]], text };
+    return { ...row, conclusion: i === 0 && row.conclusion, support: row.role === '主張' && row.support };
+  });
+  const detached = entries
+    .filter((e, j) => !used.has(j) && e.text.length >= MIN_DETACHED_LENGTH && e.role)
+    .slice(0, MAX_DETACHED)
+    .map((e) => ({ ...e, conclusion: false, support: false }));
+  return rows.concat(detached);
+}
+
+function renderOutline() {
+  const text = $('editor').value;
+  const draft = state.drafts[state.currentTopicId];
+  const entries = syncOutline(text, text, draft?.outline ?? []);
+  const rows = entries.slice(0, splitParagraphs(text).length);
+  const unset = rows.filter((r) => !r.role).length;
+  $('outlineTotal').textContent = rows.length + ' 段落' + (unset ? '（役割未設定 ' + unset + '）' : '');
+
+  const update = (id, row, patch) => {
+    Object.assign(row, patch);
+    draft.outline = syncOutline(text, text, entries);
+    draft.updatedAt = new Date().toISOString();
+    save(); renderOutline();
+    $(id)?.focus(); // 作り直しでキーボード操作の位置が失われないようにする
+  };
+  const checkbox = (id, row, key, label) => {
+    const input = el('input');
+    input.type = 'checkbox';
+    input.id = id;
+    input.checked = row[key];
+    input.addEventListener('change', () => update(id, row, { [key]: input.checked }));
+    const wrapper = el('label');
+    wrapper.append(input, label);
+    return wrapper;
+  };
+
+  $('outline').replaceChildren(...rows.map((row, i) => {
+    const head = el('div', undefined, 'excerpt');
+    head.append(el('span', String(i + 1), 'lineno'), firstSentence(row.text), el('span', '（' + countChars(row.text) + ' 字）', 'meta'));
+
+    const select = el('select');
+    select.id = 'role-' + i;
+    select.setAttribute('aria-label', (i + 1) + '段落目の役割');
+    select.append(...['', ...ROLES].map((role) => {
+      const option = el('option', role || '役割未設定');
+      option.value = role;
+      return option;
+    }));
+    select.value = row.role;
+    select.addEventListener('change', () => update(select.id, row, { role: select.value }));
+
+    const controls = el('div', undefined, 'row');
+    controls.append(select);
+    if (i === 0) controls.append(checkbox('conclusion-' + i, row, 'conclusion', '結論がこの冒頭の段落にある'));
+    if (row.role === '主張') controls.append(checkbox('support-' + i, row, 'support', 'この主張に根拠がある'));
+
+    const li = el('li', undefined, row.role ? '' : 'unset');
+    li.append(head, controls);
+    return li;
+  }));
+  if (!rows.length) $('outline').append(el('li', '本文を入力すると段落が一覧になります。', 'meta'));
 }
 
 function renderNg() {
@@ -232,6 +374,7 @@ function renderTopic() {
   $('prompt').textContent = topic.prompt;
   $('editor').value = state.drafts[topic.id]?.text ?? '';
   renderResults();
+  renderOutline();
 }
 
 function selectTopic(id) {
@@ -289,8 +432,13 @@ $('randomBtn').addEventListener('click', () => {
   selectTopic(others[Math.floor(Math.random() * others.length)].id);
 });
 $('editor').addEventListener('input', () => {
-  state.drafts[state.currentTopicId] = { text: $('editor').value, updatedAt: new Date().toISOString() };
-  save(); renderResults();
+  const draft = state.drafts[state.currentTopicId];
+  const text = $('editor').value;
+  state.drafts[state.currentTopicId] = {
+    text, updatedAt: new Date().toISOString(),
+    outline: syncOutline(draft?.text ?? '', text, draft?.outline ?? []),
+  };
+  save(); renderResults(); renderOutline();
 });
 $('ngForm').addEventListener('submit', (e) => {
   e.preventDefault();
