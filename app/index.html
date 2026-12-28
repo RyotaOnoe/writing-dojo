@@ -41,6 +41,14 @@
   #outline li.unset { border-left-color:var(--err); background:color-mix(in srgb, var(--err) 8%, transparent); }
   #outline .row > select { flex:none; }
   #outline label { display:inline-flex; gap:4px; align-items:center; }
+  summary { cursor:pointer; }
+  summary h2 { display:inline; }
+  .memo { display:grid; grid-template-columns:max-content minmax(0,1fr); gap:6px 10px; align-items:start; margin-top:10px; }
+  .memo label { padding-top:6px; }
+  /* 本文欄を下へ押し出さないよう、1行から書いた分だけ伸ばす */
+  .memo textarea { min-height:0; max-height:9em; field-sizing:content; line-height:1.6; }
+  #roleSequence { white-space:nowrap; overflow-x:auto; margin:0; font-weight:600; }
+  #summary { overflow-wrap:anywhere; }
 </style>
 </head>
 <body>
@@ -64,6 +72,18 @@
       <p id="prompt"></p>
     </section>
     <section>
+      <details>
+        <summary><h2>整理メモ</h2> <span id="memoStatus" class="meta"></span></summary>
+        <div class="memo">
+          <label for="memo-reader">読み手</label><textarea id="memo-reader" rows="1"></textarea>
+          <label for="memo-action">望む行動</label><textarea id="memo-action" rows="1" placeholder="読み手にどうしてほしいか"></textarea>
+          <label for="memo-claim">主張</label><textarea id="memo-claim" rows="1"></textarea>
+          <label for="memo-facts">根拠となる事実</label><textarea id="memo-facts" rows="1"></textarea>
+          <label for="memo-background">背景</label><textarea id="memo-background" rows="1"></textarea>
+        </div>
+      </details>
+    </section>
+    <section>
       <h2>執筆</h2>
       <textarea id="editor" aria-label="本文" placeholder="結論から書き始めてください。入力のたびに自動保存します。"></textarea>
       <div class="row meta"><span id="count"></span><span id="saveState"></span></div>
@@ -71,7 +91,15 @@
     <section>
       <h2>逆アウトライン <span id="outlineTotal" class="meta"></span></h2>
       <p class="meta">空行で段落を分けます。各段落の役割を選び、チェックは自分で読み直して付けてください（自動判定はしません）。</p>
+      <p id="roleSequence" tabindex="0" aria-label="役割の並び"></p>
+      <p class="meta">目安：結論（主張）を先に書く。前提は、読み手に必要なときだけ冒頭の段落に短く添える。最後に望む行動を書く。</p>
       <ul id="outline"></ul>
+    </section>
+    <section>
+      <h2>概要だけで読む</h2>
+      <p class="meta">各段落の先頭の1文だけを、段落順につなげています。</p>
+      <p id="summary"></p>
+      <label><input id="summaryOk" type="checkbox"> 先頭文だけで話が通じる</label>
     </section>
   </div>
   <div>
@@ -124,7 +152,8 @@ const RULES = [
   { name: '前方参照', re: /後の章で|後述|次節で/g, hint: '論証の途中なら段落末に移します。回収することも確認します。' },
 ];
 
-const ROLES = ['主張', '根拠', '具体例', '反論・限定', 'つなぎ'];
+const ROLES = ['前提', '主張', '根拠', '具体例', '反論・限定', 'つなぎ', '行動'];
+const MEMO_KEYS = ['reader', 'action', 'claim', 'facts', 'background'];
 // 切り取った段落を貼り直したときに役割を戻せるよう、本文から消えた分も残す上限
 const MAX_DETACHED = 20;
 const MIN_DETACHED_LENGTH = 10;
@@ -156,9 +185,16 @@ function normalize(data) {
   };
 }
 
-// outline を持たない旧形式はそのまま通し、壊れた項目だけを捨てる（本文まで読めなくしないため）
+// 項目がない旧形式はそのまま通し、壊れた項目だけを捨てる（本文まで読めなくしないため）
 function normalizeDraft(draft) {
-  if (draft.outline === undefined) return draft;
+  const next = { ...draft };
+  if (draft.memo !== undefined) {
+    next.memo = Object.fromEntries(MEMO_KEYS.map((k) => [k, typeof draft.memo?.[k] === 'string' ? draft.memo[k] : '']));
+  }
+  if (draft.summaryOk !== undefined) {
+    next.summaryOk = draft.summaryOk === true && splitParagraphs(draft.text).length > 0;
+  }
+  if (draft.outline === undefined) return next;
   const entries = Array.isArray(draft.outline) ? draft.outline : [];
   const valid = entries.filter((e) => e && typeof e.text === 'string').map((e) => ({
     text: e.text,
@@ -166,7 +202,8 @@ function normalizeDraft(draft) {
     conclusion: e.conclusion === true,
     support: e.support === true,
   }));
-  return { ...draft, outline: syncOutline(draft.text, draft.text, valid) };
+  next.outline = syncOutline(draft.text, draft.text, valid);
+  return next;
 }
 
 function showMessage(text, isError) {
@@ -250,6 +287,9 @@ function renderResults() {
 const countChars = (text) => [...text.replace(/\n/g, '')].length;
 const firstSentence = (p) => p.match(/^[^\n]*?(?:[。！？!?]+[」』）)]*|(?=\n)|$)/)[0];
 
+// 改行コードの違いだけで並びが変わったと扱わないようにそろえる
+const leadSentences = (text) => splitParagraphs(text.replace(/\r\n?/g, '\n')).map(firstSentence);
+
 // 編集前後の段落がどれだけ似ているか（先頭と末尾の一致した長さ）
 function similarity(a, b) {
   const max = Math.min(a.length, b.length);
@@ -307,6 +347,8 @@ function renderOutline() {
   const rows = entries.slice(0, splitParagraphs(text).length);
   const unset = rows.filter((r) => !r.role).length;
   $('outlineTotal').textContent = rows.length + ' 段落' + (unset ? '（役割未設定 ' + unset + '）' : '');
+  $('roleSequence').textContent = rows.map((r) => r.role || '未設定').join(' → ');
+  renderSummary(text);
 
   const update = (id, row, patch) => {
     Object.assign(row, patch);
@@ -353,6 +395,28 @@ function renderOutline() {
   if (!rows.length) $('outline').append(el('li', '本文を入力すると段落が一覧になります。', 'meta'));
 }
 
+function renderSummary(text) {
+  const leads = leadSentences(text);
+  // 句点のない先頭行が次の文とつながって読めないように、そこだけ空白を挟む
+  $('summary').textContent = leads.map((s) => (/[。！？!?」』）)]$/.test(s) ? s : s + '　')).join('');
+  if (!leads.length) $('summary').textContent = '本文を入力すると先頭の文がここに並びます。';
+  $('summary').className = leads.length ? '' : 'meta';
+  $('summaryOk').disabled = !leads.length;
+  $('summaryOk').checked = state.drafts[state.currentTopicId]?.summaryOk === true;
+}
+
+function renderMemoStatus() {
+  const memo = state.drafts[state.currentTopicId]?.memo;
+  const filled = MEMO_KEYS.filter((k) => memo?.[k]?.trim()).length;
+  $('memoStatus').textContent = '任意・' + filled + '/' + MEMO_KEYS.length + ' 記入';
+}
+
+function renderMemo() {
+  const memo = state.drafts[state.currentTopicId]?.memo;
+  MEMO_KEYS.forEach((k) => { $('memo-' + k).value = memo?.[k] ?? ''; });
+  renderMemoStatus();
+}
+
 function renderNg() {
   $('ngList').replaceChildren(...state.ngWords.map((word) => {
     const button = el('button', '×');
@@ -373,6 +437,7 @@ function renderTopic() {
   $('topicSelect').value = topic.id;
   $('prompt').textContent = topic.prompt;
   $('editor').value = state.drafts[topic.id]?.text ?? '';
+  renderMemo();
   renderResults();
   renderOutline();
 }
@@ -434,11 +499,28 @@ $('randomBtn').addEventListener('click', () => {
 $('editor').addEventListener('input', () => {
   const draft = state.drafts[state.currentTopicId];
   const text = $('editor').value;
-  state.drafts[state.currentTopicId] = {
-    text, updatedAt: new Date().toISOString(),
+  const next = {
+    ...draft, text, updatedAt: new Date().toISOString(),
     outline: syncOutline(draft?.text ?? '', text, draft?.outline ?? []),
   };
+  // 確認した並びと違う文章にチェックを残さない
+  if (next.summaryOk && JSON.stringify(leadSentences(draft.text)) !== JSON.stringify(leadSentences(text))) {
+    next.summaryOk = false;
+  }
+  state.drafts[state.currentTopicId] = next;
   save(); renderResults(); renderOutline();
+});
+MEMO_KEYS.forEach((key) => $('memo-' + key).addEventListener('input', () => {
+  const draft = state.drafts[state.currentTopicId] ??= { text: '' };
+  draft.memo = Object.fromEntries(MEMO_KEYS.map((k) => [k, $('memo-' + k).value]));
+  draft.updatedAt = new Date().toISOString();
+  save(); renderMemoStatus();
+}));
+$('summaryOk').addEventListener('change', (e) => {
+  const draft = state.drafts[state.currentTopicId]; // 本文がなければ無効化しているので必ずある
+  draft.summaryOk = e.target.checked;
+  draft.updatedAt = new Date().toISOString();
+  save();
 });
 $('ngForm').addEventListener('submit', (e) => {
   e.preventDefault();
