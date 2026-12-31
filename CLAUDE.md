@@ -20,7 +20,6 @@
 ## Work Location
 
 - 作業は Orca のワークツリー（ブランチ単位）で行う。main を直接編集しない（方針 B）
-- 既存ワークツリー: `loach/`（ブランチ `RyotaOnoe/writing-dojo-mvp`）
 - ブランチ名・コミット形式は `~/.claude/rules/git.md` に従う
 - PR は、作業が完了して実装が確認できた時点で作る。merge はオーナーが指示したときだけ行う
 
